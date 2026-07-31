@@ -36,6 +36,7 @@ import SelectionMenu from '../components/SelectionMenu';
 import BottomControlPanel from '../components/BottomControlPanel';
 import MoreOptionsPanel from '../components/MoreOptionsPanel';
 import CombatSummaryPanel from '../components/CombatSummaryPanel';
+import DamageKeypad from '../components/DamageKeypad';
 import RightDock from '../components/RightDock';
 import DockCardDetail from '../components/DockCardDetail';
 import DockTargetingPanel from '../components/DockTargetingPanel';
@@ -125,6 +126,21 @@ const Game = () => {
     const [showCalculationMenu, setShowCalculationMenu] = useState(false);
     const [autoMode, setAutoMode] = useState(true); // Auto Calculation Mode State (Default: True)
     const [hasEndStepActions, setHasEndStepActions] = useState(false); // Track if cleanup is needed
+
+    // Hand-corrected combat damage total (BigInt | null). Lives here rather than
+    // in useGameState because it is a display correction for the current Combat
+    // Damage step, not game state the engine or undo history acts on. Cleared
+    // when the step ends. `damageKeypadSeed` is the value the pad opens on.
+    const [damageOverride, setDamageOverride] = useState(null);
+    const [damageKeypadSeed, setDamageKeypadSeed] = useState(null);
+
+    // A correction belongs to one Combat Damage step — drop it when the step ends.
+    useEffect(() => {
+        if (currentCombatStep !== 'Combat Damage') {
+            setDamageOverride(null);
+            setDamageKeypadSeed(null);
+        }
+    }, [currentCombatStep]);
 
     const battlefieldRef = useRef(null);
     const dragRef = useRef({ startX: 0, startY: 0, initialScrollX: 0, initialOffsetY: 0, axis: null, rowType: null });
@@ -781,6 +797,8 @@ const Game = () => {
                                 isVisible={true}
                                 variant="dock"
                                 onClose={() => advanceCombatStep()}
+                                overrideTotal={damageOverride}
+                                onEditTotal={setDamageKeypadSeed}
                             />
                         ) : null}
                     </RightDock>
@@ -874,6 +892,23 @@ const Game = () => {
                 cards={cards}
                 isVisible={currentCombatStep === 'Combat Damage' && !isLandscape}
                 onClose={() => advanceCombatStep()}
+                overrideTotal={damageOverride}
+                onEditTotal={setDamageKeypadSeed}
+            />
+
+            {/* Keypad for correcting the combat damage total by hand. Opens over the
+                battlefield with the summary still legible behind it. */}
+            <DamageKeypad
+                isOpen={damageKeypadSeed !== null}
+                label="Total damage"
+                initialValue={damageKeypadSeed ?? 0n}
+                previousValue={damageKeypadSeed}
+                isLandscape={isLandscape}
+                onCancel={() => setDamageKeypadSeed(null)}
+                onCommit={(value) => {
+                    setDamageOverride(value);
+                    setDamageKeypadSeed(null);
+                }}
             />
 
             {/* New Bottom Control Panel, Selection Menu, or Attacker Confirmation */}
