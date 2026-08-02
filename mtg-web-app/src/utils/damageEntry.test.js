@@ -7,12 +7,15 @@ import {
     commitValue,
     entryValue,
     describeEntry,
+    describeExpression,
+    expressionComplete,
     exponentValue,
     splitScientific,
     groupDigits,
     MAX_DIGITS,
     MAX_EXPONENT,
 } from './damageEntry';
+import { formatBigNumber } from './formatters';
 
 /** Press a sequence of pad keys against a fresh state seeded with `from`. */
 const type = (keys, from = 0n, mode = 'decimal') =>
@@ -194,6 +197,95 @@ describe('mode switching', () => {
     it('is a no-op for the current mode', () => {
         const state = type(['7']);
         expect(setMode(state, 'decimal')).toBe(state);
+    });
+});
+
+describe('describeExpression', () => {
+    it('shows nothing until an operator opens an expression', () => {
+        expect(describeExpression(type(['2', '8']))).toBe('');
+        expect(describeExpression(createEntryState(28n))).toBe('');
+    });
+
+    it('grows the line as a multi-step correction is typed', () => {
+        expect(describeExpression(type(['2', '8', '×']))).toBe('28 ×');
+        expect(describeExpression(type(['2', '8', '×', '2']))).toBe('28 × 2');
+        expect(describeExpression(type(['2', '8', '×', '2', '×']))).toBe('28 × 2 ×');
+        expect(describeExpression(type(['2', '8', '×', '2', '×', '2']))).toBe('28 × 2 × 2');
+    });
+
+    it('does not repeat the running total as an operand', () => {
+        // After ×, the readout holds 28 as a result — the line must not read "28 × 28".
+        expect(describeExpression(type(['2', '8', '×']))).toBe('28 ×');
+    });
+
+    it('ends the line at = and leaves the result to the readout', () => {
+        const state = type(['2', '8', '×', '2', '×', '2', '=']);
+        expect(describeExpression(state)).toBe('28 × 2 × 2 =');
+        expect(expressionComplete(state)).toBe(true);
+        expect(commitValue(state)).toBe(112n);
+    });
+
+    it('swaps the operator rather than appending when one is pressed twice', () => {
+        expect(describeExpression(type(['2', '8', '×', '+']))).toBe('28 +');
+        expect(commitValue(type(['2', '8', '×', '+', '4', '=']))).toBe(32n);
+    });
+
+    it('folds a chained operator into the running total on the line', () => {
+        // 2 × 3 + 4: the line records what was pressed, the readout shows 6 then 10.
+        expect(describeExpression(type(['2', '×', '3', '+', '4']))).toBe('2 × 3 + 4');
+        expect(commitValue(type(['2', '×', '3', '+', '4', '=']))).toBe(10n);
+    });
+
+    it('records a division by zero honestly, even though it is a no-op', () => {
+        const state = type(['2', '8', '÷', '0', '=']);
+        expect(describeExpression(state)).toBe('28 ÷ 0 =');
+        expect(commitValue(state)).toBe(28n);
+    });
+
+    it('clears on C', () => {
+        expect(describeExpression(type(['2', '8', '×', '2', 'C']))).toBe('');
+    });
+
+    it('clears when entry resumes after =', () => {
+        expect(describeExpression(type(['2', '8', '×', '2', '=', '5']))).toBe('');
+        expect(entryValue(type(['2', '8', '×', '2', '=', '5']))).toBe(5n);
+    });
+
+    it('clears when backspace resumes after =', () => {
+        const state = type(['2', '8', '×', '2', '=', '⌫']);
+        expect(describeExpression(state)).toBe('');
+        expect(expressionComplete(state)).toBe(false);
+    });
+
+    it('starts a fresh expression when an operator follows a result', () => {
+        expect(describeExpression(type(['2', '8', '×', '2', '=', '×']))).toBe('56 ×');
+    });
+
+    it('leaves the line empty when = has no operator to resolve', () => {
+        expect(describeExpression(type(['2', '8', '=']))).toBe('');
+    });
+
+    it('groups operand digits the way the readout does', () => {
+        expect(describeExpression(type(['1', '0', '4', '8', '5', '7', '6', '×', '2'])))
+            .toBe('1 048 576 × 2');
+    });
+
+    it('approximates an operand too long for the line', () => {
+        const huge = 10n ** 20n;
+        const state = type(['×', '2'], huge);
+        expect(describeExpression(state)).toBe(`${formatBigNumber(huge)} × 2`);
+        // The value itself stays exact — only the display is approximate.
+        expect(commitValue(state)).toBe(huge * 2n);
+    });
+
+    it('stays empty in exponent mode, which has no arithmetic', () => {
+        expect(describeExpression(type(['5', '×', '2'], 0n, 'exponent'))).toBe('');
+    });
+
+    it('clears when switching modes, since the pending operator is resolved', () => {
+        const toExponent = setMode(type(['2', '8', '×', '4']), 'exponent');
+        expect(describeExpression(toExponent)).toBe('');
+        expect(describeExpression(setMode(toExponent, 'decimal'))).toBe('');
     });
 });
 

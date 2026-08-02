@@ -10,6 +10,7 @@ import {
     setFocus,
     commitValue,
     describeEntry,
+    describeExpression,
 } from '../utils/damageEntry';
 import { formatBigNumber } from '../utils/formatters';
 
@@ -80,6 +81,8 @@ const DamageKeypad = ({
     const [state, setState] = useState(() => createEntryState(initialValue));
 
     const readout = useMemo(() => describeEntry(state), [state]);
+    // '' until an operator opens an expression, and always '' in exponent mode.
+    const expression = useMemo(() => describeExpression(state), [state]);
     const isExponent = state.mode === 'exponent';
 
     const handleKey = (key) => setState((s) => pressKey(s, key));
@@ -163,14 +166,32 @@ const DamageKeypad = ({
                     </div>
                 ) : (
                     <div className="shrink-0 rounded-xl border border-slate-700/80 bg-black px-3 py-1.5 text-right">
+                        {/* Running expression, so a multi-step correction can be
+                            audited before it is committed. Portrait has room for a
+                            line of its own; landscape does not — at 375px tall the
+                            panel has only a few px of slack, so there the expression
+                            takes over the "was" slot below rather than adding height.
+                            Either way it is only rendered once an operator opens an
+                            expression. */}
+                        {expression && !isLandscape && (
+                            <div className="flex justify-end overflow-hidden font-mono text-[10px] leading-[1.35] text-slate-500">
+                                <span className="whitespace-nowrap">{expression}</span>
+                            </div>
+                        )}
                         <div className="truncate font-mono text-[21px] font-bold leading-[1.1] tracking-[-0.02em] text-white">
                             {readout.exact}
                         </div>
-                        <div className="mt-px flex items-baseline justify-between font-mono text-[10px] text-slate-500">
-                            {previousValue !== null
-                                ? <span className="shrink-0">was {formatBigNumber(previousValue)}</span>
-                                : <span />}
-                            <span className="truncate">≈ {readout.approx}</span>
+                        <div className="mt-px flex items-baseline justify-between gap-2 font-mono text-[10px] text-slate-500">
+                            {expression && isLandscape ? (
+                                // Clipped at its oldest end, so the keys just pressed
+                                // stay visible. "was" returns when the line clears.
+                                <span className="flex min-w-0 flex-1 justify-end overflow-hidden">
+                                    <span className="whitespace-nowrap">{expression}</span>
+                                </span>
+                            ) : previousValue !== null ? (
+                                <span className="shrink-0">was {formatBigNumber(previousValue)}</span>
+                            ) : <span />}
+                            <span className="shrink-0">≈ {readout.approx}</span>
                         </div>
                     </div>
                 )}

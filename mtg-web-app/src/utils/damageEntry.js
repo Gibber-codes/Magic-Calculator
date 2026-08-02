@@ -23,6 +23,13 @@ export const MAX_MANTISSA_DIGITS = 12;
 /** Longest run of exact digits shown before the readout is elided. */
 const MAX_DISPLAY_DIGITS = 18;
 
+/**
+ * Longest operand shown in full on the expression line before it falls back to
+ * the app's approximation. The line is small type and there can be several
+ * operands on it, so it elides far sooner than the readout does.
+ */
+export const MAX_EXPRESSION_DIGITS = 12;
+
 export const OPERATORS = ['×', '÷', '+', '−'];
 
 /** Pad layout, row-major, exactly as designed. */
@@ -119,6 +126,10 @@ export const createEntryState = (initialValue = 0n, mode = 'decimal') => {
         fresh: true,
         acc: null,
         op: null,
+        // The expression as pressed, so a multi-step correction stays auditable:
+        // BigInt operands and operator strings, ending in '=' once resolved. The
+        // operand currently being typed is NOT in here — it is still `entry`.
+        steps: [],
         mantissa: '0',
         exponent: '0',
         focus: 'mantissa',
@@ -151,38 +162,67 @@ const appendDigits = (state, digits) => {
     return { ...state, entry: next, fresh: false };
 };
 
+/** True once '=' has resolved the expression and it is only being displayed. */
+export const expressionComplete = (state) => (
+    Array.isArray(state.steps) && state.steps[state.steps.length - 1] === '='
+);
+
+/**
+ * A resolved expression is history, not context: the moment the player starts
+ * entering again, the line is cleared rather than growing a second sentence.
+ */
+const beginNewEntry = (state) => (expressionComplete(state) ? { ...state, steps: [] } : state);
+
 const pressDecimalKey = (state, key) => {
-    if (key === 'C') return { ...state, entry: '0', fresh: true, acc: null, op: null };
+    if (key === 'C') return { ...state, entry: '0', fresh: true, acc: null, op: null, steps: [] };
 
     if (key === '⌫') {
-        const trimmed = state.fresh ? '0' : state.entry.slice(0, -1);
-        return { ...state, entry: trimmed === '' || trimmed === '-' ? '0' : trimmed, fresh: false };
+        const base = beginNewEntry(state);
+        const trimmed = base.fresh ? '0' : base.entry.slice(0, -1);
+        return { ...base, entry: trimmed === '' || trimmed === '-' ? '0' : trimmed, fresh: false };
     }
 
     if (OPERATORS.includes(key)) {
-        const operand = entryValue(state);
+        const base = beginNewEntry(state);
+        const operand = entryValue(base);
         // Chained operators fold the previous one first: 2 × 3 + → shows 6.
-        const acc = state.op !== null && state.acc !== null && !state.fresh
-            ? applyOp(state.acc, state.op, operand)
-            : operand;
-        return { ...state, acc, op: key, entry: acc.toString(), fresh: true };
+        const chaining = base.op !== null && base.acc !== null && !base.fresh;
+        const acc = chaining ? applyOp(base.acc, base.op, operand) : operand;
+
+        const steps = base.op === null
+            ? [operand, key]                          // opening the expression
+            : chaining
+                ? [...base.steps, operand, key]       // a new operand was typed
+                : [...base.steps.slice(0, -1), key];  // operator pressed twice: swap it
+
+        return { ...base, acc, op: key, entry: acc.toString(), fresh: true, steps };
     }
 
     if (key === '=') {
         if (state.op === null || state.acc === null) return { ...state, fresh: true };
-        const result = applyOp(state.acc, state.op, entryValue(state));
-        return { ...state, entry: result.toString(), acc: null, op: null, fresh: true };
+        // With nothing typed since the operator, `entry` still holds acc, so
+        // "2 ×" then = is 2 × 2 — record the operand that was actually used.
+        const operand = entryValue(state);
+        const result = applyOp(state.acc, state.op, operand);
+        return {
+            ...state,
+            entry: result.toString(),
+            acc: null,
+            op: null,
+            fresh: true,
+            steps: [...state.steps, operand, '='],
+        };
     }
 
     // Damage is integral, so the decimal point is inert here; it belongs to the
     // exponent mode's mantissa.
     if (key === '.') return state;
 
-    return /^\d{1,3}$/.test(key) ? appendDigits(state, key) : state;
+    return /^\d{1,3}$/.test(key) ? appendDigits(beginNewEntry(state), key) : state;
 };
 
 const pressExponentKey = (state, key) => {
-    if (key === 'C') return { ...state, mantissa: '0', exponent: '0' };
+    if (key === 'C') return { ...state, mantissa: '0', exponent: '0', steps: [] };
 
     const field = state.focus === 'exponent' ? 'exponent' : 'mantissa';
 
@@ -219,7 +259,9 @@ export const pressKey = (state, key) => (
 export const setMode = (state, mode) => {
     if (mode === state.mode) return state;
     const value = commitValue(state);
-    const base = { ...state, mode, acc: null, op: null };
+    // The pending operator is resolved into `value`, so the expression that
+    // produced it no longer describes what is on screen.
+    const base = { ...state, mode, acc: null, op: null, steps: [] };
 
     return mode === 'exponent'
         ? { ...base, ...splitScientific(value), focus: 'mantissa' }
@@ -227,6 +269,34 @@ export const setMode = (state, mode) => {
 };
 
 export const setFocus = (state, focus) => ({ ...state, focus });
+
+/** One operand on the expression line: exact where it fits, approximate where it does not. */
+const formatOperand = (value) => {
+    const digits = value.toString();
+    const body = digits.startsWith('-') ? digits.slice(1) : digits;
+    return body.length > MAX_EXPRESSION_DIGITS ? formatBigNumber(value) : groupDigits(digits);
+};
+
+/**
+ * The running expression as a display string — '' when there is nothing to
+ * show. The operand being typed is appended live, so 28 × 2 × reads
+ * "28 × 2 ×" and grows to "28 × 2 × 2" as the last operand arrives. After '='
+ * the line ends there and the readout below carries the result, rather than
+ * printing the same number twice.
+ */
+export const describeExpression = (state) => {
+    if (state.mode === 'exponent' || !state.steps?.length) return '';
+
+    const tokens = state.steps.map((token) => (
+        typeof token === 'bigint' ? formatOperand(token) : token
+    ));
+
+    if (!expressionComplete(state) && !state.fresh) {
+        tokens.push(formatOperand(entryValue(state)));
+    }
+
+    return tokens.join(' ');
+};
 
 /** Readout strings for the display: exact digits (elided if long) + approximation. */
 export const describeEntry = (state) => {
