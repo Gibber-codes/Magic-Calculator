@@ -1,5 +1,5 @@
 import React from 'react';
-import { Zap, X, Pencil } from 'lucide-react';
+import { Zap, X, Pencil, RotateCcw } from 'lucide-react';
 import { calculateCardStats } from '../utils/cardUtils';
 import { formatBigNumber } from '../utils/formatters';
 
@@ -19,6 +19,7 @@ const CombatSummaryPanel = ({
     variant = 'floating',
     overrideTotal = null,
     onEditTotal = null,
+    onResetTotal = null,
 }) => {
     if (!isVisible) return null;
 
@@ -127,9 +128,20 @@ const CombatSummaryPanel = ({
                     <div className="flex items-center gap-2">
                         <span className="text-gray-300 font-medium">Total Damage</span>
                         {isEdited && (
-                            <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400/90 bg-amber-950/40 border border-amber-500/40 rounded px-1.5 py-0.5">
-                                Edited
-                            </span>
+                            onResetTotal ? (
+                                <button
+                                    onClick={onResetTotal}
+                                    title={`Revert to the calculated ${formatBigNumber(calculatedTotalBig)}`}
+                                    className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-amber-400/90 bg-amber-950/40 border border-amber-500/40 rounded px-1.5 py-0.5 transition-colors hover:border-amber-400 hover:text-amber-300"
+                                >
+                                    Edited
+                                    <RotateCcw className="w-2.5 h-2.5" />
+                                </button>
+                            ) : (
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400/90 bg-amber-950/40 border border-amber-500/40 rounded px-1.5 py-0.5">
+                                    Edited
+                                </span>
+                            )
                         )}
                     </div>
                     {onEditTotal ? (

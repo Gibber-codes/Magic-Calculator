@@ -1,7 +1,17 @@
 import React, { useState } from 'react';
-import { X, Globe, Settings, Trash2, RefreshCw, CheckCircle } from 'lucide-react';
+import { X, Globe, Settings, Trash2, RefreshCw, CheckCircle, Calculator } from 'lucide-react';
+import { formatBigNumber } from '../utils/formatters';
 
-const MoreOptionsPanel = ({ cards, onClose, onAddLand, onRemoveLand, onSelectAll }) => {
+const MoreOptionsPanel = ({
+    cards,
+    onClose,
+    onAddLand,
+    onRemoveLand,
+    onSelectAll,
+    onEditDamage,
+    damageTotal = null,
+    isDamageEdited = false
+}) => {
     const lands = cards.filter(c => c.zone === 'battlefield' && c.type_line?.toLowerCase().includes('land'));
     const basicLandTypes = ['Plains', 'Island', 'Swamp', 'Mountain', 'Forest'];
 
@@ -27,6 +37,31 @@ const MoreOptionsPanel = ({ cards, onClose, onAddLand, onRemoveLand, onSelectAll
 
 
 
+
+                    {/* Correct the combat damage total by hand. Lives here so the
+                        keypad is reachable at any point in the turn — during the
+                        Combat Damage step the total itself is also tappable. */}
+                    {onEditDamage && (
+                        <button
+                            onClick={() => {
+                                onEditDamage();
+                                onClose();
+                            }}
+                            className="w-full flex items-center gap-3 bg-slate-800/80 hover:bg-red-900/30 border border-slate-700 hover:border-red-500/50 rounded-xl p-4 transition-all group"
+                        >
+                            <div className="w-10 h-10 rounded-full bg-slate-700 group-hover:bg-red-500/20 flex items-center justify-center transition-colors shrink-0">
+                                <Calculator className="w-5 h-5 text-slate-300 group-hover:text-red-400" />
+                            </div>
+                            <div className="text-left min-w-0">
+                                <h3 className="text-white font-bold text-lg group-hover:text-red-300">Correct Damage Total</h3>
+                                <p className="text-slate-400 text-sm group-hover:text-red-300/60 truncate">
+                                    {damageTotal !== null
+                                        ? `Currently ${formatBigNumber(damageTotal)}${isDamageEdited ? ' (edited)' : ''} — open the keypad`
+                                        : 'Open the damage keypad'}
+                                </p>
+                            </div>
+                        </button>
+                    )}
 
                     {/* Select All Action */}
                     <button
