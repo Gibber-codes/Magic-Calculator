@@ -1,13 +1,26 @@
 import React from 'react';
-import { Sword, Zap, X } from 'lucide-react';
+import { Zap, X, Pencil, RotateCcw } from 'lucide-react';
 import { calculateCardStats } from '../utils/cardUtils';
 import { formatBigNumber } from '../utils/formatters';
 
 /**
  * Combat Summary Panel
  * Displays a breakdown of unblocked attackers and total damage during Combat Damage step.
+ *
+ * The total is normally derived from the attacker list. `overrideTotal` lets the
+ * player correct it by hand (via DamageKeypad) — for effects the engine cannot
+ * parse — in which case the total is marked as edited, since it no longer
+ * matches the breakdown above it.
  */
-const CombatSummaryPanel = ({ cards, isVisible, onClose, variant = 'floating' }) => {
+const CombatSummaryPanel = ({
+    cards,
+    isVisible,
+    onClose,
+    variant = 'floating',
+    overrideTotal = null,
+    onEditTotal = null,
+    onResetTotal = null,
+}) => {
     if (!isVisible) return null;
 
     // Filter for unblocked attackers
@@ -41,7 +54,9 @@ const CombatSummaryPanel = ({ cards, isVisible, onClose, variant = 'floating' })
     const attackerDetails = Object.values(groupedAttackers);
 
     // Total damage (using BigInt for max precision)
-    const totalDamageBig = attackerDetails.reduce((sum, a) => sum + a.totalPower, 0n);
+    const calculatedTotalBig = attackerDetails.reduce((sum, a) => sum + a.totalPower, 0n);
+    const isEdited = overrideTotal !== null && overrideTotal !== calculatedTotalBig;
+    const totalDamageBig = overrideTotal !== null ? overrideTotal : calculatedTotalBig;
     const totalDamage = formatBigNumber(totalDamageBig);
 
     // 'dock' renders in-flow inside the landscape RightDock; 'floating' keeps
@@ -108,12 +123,41 @@ const CombatSummaryPanel = ({ cards, isVisible, onClose, variant = 'floating' })
                     )}
                 </div>
 
-                {/* Total */}
+                {/* Total — tappable to correct by hand when onEditTotal is supplied */}
                 <div className="flex items-center justify-between px-4 py-3 bg-red-900/20 border-t border-red-500/30">
-                    <span className="text-gray-300 font-medium">Total Damage</span>
-                    <span className="text-red-400 font-bold text-xl">
-                        {totalDamage}
-                    </span>
+                    <div className="flex items-center gap-2">
+                        <span className="text-gray-300 font-medium">Total Damage</span>
+                        {isEdited && (
+                            onResetTotal ? (
+                                <button
+                                    onClick={onResetTotal}
+                                    title={`Revert to the calculated ${formatBigNumber(calculatedTotalBig)}`}
+                                    className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-amber-400/90 bg-amber-950/40 border border-amber-500/40 rounded px-1.5 py-0.5 transition-colors hover:border-amber-400 hover:text-amber-300"
+                                >
+                                    Edited
+                                    <RotateCcw className="w-2.5 h-2.5" />
+                                </button>
+                            ) : (
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400/90 bg-amber-950/40 border border-amber-500/40 rounded px-1.5 py-0.5">
+                                    Edited
+                                </span>
+                            )
+                        )}
+                    </div>
+                    {onEditTotal ? (
+                        <button
+                            onClick={() => onEditTotal(totalDamageBig)}
+                            aria-label="Edit total damage"
+                            className="flex items-center gap-1.5 -mr-1 px-2 py-0.5 rounded-lg text-red-400 font-bold text-xl transition-colors hover:bg-red-500/10 active:scale-95"
+                        >
+                            {totalDamage}
+                            <Pencil className="w-3.5 h-3.5 text-red-400/60" />
+                        </button>
+                    ) : (
+                        <span className="text-red-400 font-bold text-xl">
+                            {totalDamage}
+                        </span>
+                    )}
                 </div>
             </div>
         </div>

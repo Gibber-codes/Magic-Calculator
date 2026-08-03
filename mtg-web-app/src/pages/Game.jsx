@@ -22,6 +22,7 @@ import {
     calculateEffectiveTotal
 } from '../utils/cardUtils';
 
+import { calculateUnblockedDamage } from '../utils/combatUtils';
 import { searchScryfall, getScryfallCard, formatScryfallCard, fetchRelatedTokens } from '../utils/scryfallService';
 import { SIGNATURE_DATA } from '../data/signatureCards';
 import LIFOStack from '../components/LIFOStack';
@@ -36,6 +37,7 @@ import SelectionMenu from '../components/SelectionMenu';
 import BottomControlPanel from '../components/BottomControlPanel';
 import MoreOptionsPanel from '../components/MoreOptionsPanel';
 import CombatSummaryPanel from '../components/CombatSummaryPanel';
+import DamageKeypad from '../components/DamageKeypad';
 import RightDock from '../components/RightDock';
 import DockCardDetail from '../components/DockCardDetail';
 import DockTargetingPanel from '../components/DockTargetingPanel';
@@ -125,6 +127,29 @@ const Game = () => {
     const [showCalculationMenu, setShowCalculationMenu] = useState(false);
     const [autoMode, setAutoMode] = useState(true); // Auto Calculation Mode State (Default: True)
     const [hasEndStepActions, setHasEndStepActions] = useState(false); // Track if cleanup is needed
+
+    // Hand-corrected combat damage total (BigInt | null). Lives here rather than
+    // in useGameState because it is a display correction, not game state the
+    // engine or undo history acts on. `damageKeypadSeed` doubles as the pad's
+    // open flag and the value it opens on (null = closed).
+    const [damageOverride, setDamageOverride] = useState(null);
+    const [damageKeypadSeed, setDamageKeypadSeed] = useState(null);
+
+    // A correction is scoped to the turn, not to the Combat Damage step: the
+    // keypad is reachable from the More menu at any point, so a value set during
+    // Main 1 has to survive into combat. The Edited chip reverts it sooner.
+    useEffect(() => {
+        setDamageOverride(null);
+        setDamageKeypadSeed(null);
+    }, [turnNumber]);
+
+    // Seed from the standing correction if there is one, else from what combat
+    // currently calculates. calculateUnblockedDamage returns a plain 0 for an
+    // empty battlefield, so coerce.
+    const openDamageKeypad = () => {
+        setDamageKeypadSeed(damageOverride ?? BigInt(calculateUnblockedDamage(cards) || 0));
+        setActivePanel(null);
+    };
 
     const battlefieldRef = useRef(null);
     const dragRef = useRef({ startX: 0, startY: 0, initialScrollX: 0, initialOffsetY: 0, axis: null, rowType: null });
@@ -781,6 +806,9 @@ const Game = () => {
                                 isVisible={true}
                                 variant="dock"
                                 onClose={() => advanceCombatStep()}
+                                overrideTotal={damageOverride}
+                                onEditTotal={setDamageKeypadSeed}
+                                onResetTotal={() => setDamageOverride(null)}
                             />
                         ) : null}
                     </RightDock>
@@ -874,6 +902,24 @@ const Game = () => {
                 cards={cards}
                 isVisible={currentCombatStep === 'Combat Damage' && !isLandscape}
                 onClose={() => advanceCombatStep()}
+                overrideTotal={damageOverride}
+                onEditTotal={setDamageKeypadSeed}
+                onResetTotal={() => setDamageOverride(null)}
+            />
+
+            {/* Keypad for correcting the combat damage total by hand. Opens over the
+                battlefield with the summary still legible behind it. */}
+            <DamageKeypad
+                isOpen={damageKeypadSeed !== null}
+                label="Total damage"
+                initialValue={damageKeypadSeed ?? 0n}
+                previousValue={damageKeypadSeed}
+                isLandscape={isLandscape}
+                onCancel={() => setDamageKeypadSeed(null)}
+                onCommit={(value) => {
+                    setDamageOverride(value);
+                    setDamageKeypadSeed(null);
+                }}
             />
 
             {/* New Bottom Control Panel, Selection Menu, or Attacker Confirmation */}
@@ -948,6 +994,9 @@ const Game = () => {
             {activePanel === 'more' && (
                 <MoreOptionsPanel
                     cards={cards}
+                    onEditDamage={openDamageKeypad}
+                    damageTotal={damageOverride ?? BigInt(calculateUnblockedDamage(cards) || 0)}
+                    isDamageEdited={damageOverride !== null}
                     onClose={() => setActivePanel(null)}
                     onAddLand={(landName) => {
                         getScryfallCard(landName).then(def => {
