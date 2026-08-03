@@ -2,6 +2,8 @@ import React from 'react';
 import { Check, X, CheckCircle } from 'lucide-react';
 import { getModeConfig } from '../utils/modeConfig';
 import { calculateEffectiveTotal } from '../utils/cardUtils';
+import AttackTargetPicker from './AttackTargetPicker';
+import OpponentDamageStrip from './OpponentDamageStrip';
 
 /**
  * Targeting confirmation panel for the landscape floating box. Replaces the
@@ -9,6 +11,10 @@ import { calculateEffectiveTotal } from '../utils/cardUtils';
  * confirm/cancel buttons — the battlefield stays fully visible while choosing
  * targets. Mode context ("Choose targets", the phase name) lives in the app
  * header, so the panel is just source context + actions.
+ *
+ * The two combat steps get an opponent control above the actions: Declare
+ * Attackers picks who the next tapped creature is aimed at, Declare Blockers
+ * picks whose incoming damage the keypad reduces.
  */
 const DockTargetingPanel = ({
     targetingMode,
@@ -16,7 +22,19 @@ const DockTargetingPanel = ({
     onConfirm,
     onCancel,
     onSelectAll,
-    isConfirmDisabled = false
+    isConfirmDisabled = false,
+
+    // Opponents
+    attackRows = [],
+    damageRows = [],
+    activeOpponentId = null,
+    onSelectOpponent,
+    onAddOpponent,
+    onRemoveOpponent,
+    canAddOpponent = true,
+    canRemoveOpponent = true,
+    onEditDamage,
+    onResetDamage
 }) => {
     if (!targetingMode?.active) return null;
 
@@ -34,7 +52,8 @@ const DockTargetingPanel = ({
     const selectedCount = calculateEffectiveTotal(
         cards.filter(c => targetingMode.selectedIds?.includes(c.id))
     );
-    const isCombatMode = ['declare-attackers', 'declare-blockers'].includes(targetingMode.action);
+    const isAttackers = targetingMode.action === 'declare-attackers';
+    const isBlockers = targetingMode.action === 'declare-blockers';
 
     return (
         <div className="flex flex-col gap-3 animate-in fade-in duration-150">
@@ -59,12 +78,44 @@ const DockTargetingPanel = ({
                 </div>
             )}
 
+            {/* Who the next tapped creature attacks */}
+            {isAttackers && attackRows.length > 0 && (
+                <AttackTargetPicker
+                    rows={attackRows}
+                    activeId={activeOpponentId}
+                    onSelect={onSelectOpponent}
+                    onAddOpponent={onAddOpponent}
+                    onRemoveOpponent={onRemoveOpponent}
+                    canAddOpponent={canAddOpponent}
+                    canRemoveOpponent={canRemoveOpponent}
+                />
+            )}
+
+            {/* Whose incoming damage is being reduced */}
+            {isBlockers && damageRows.length > 0 && (
+                <div className="flex flex-col gap-1.5">
+                    <span className="text-[10px] font-bold uppercase tracking-[0.15em] text-blue-300">
+                        Incoming damage
+                    </span>
+                    <OpponentDamageStrip
+                        rows={damageRows}
+                        activeId={activeOpponentId}
+                        onSelect={onSelectOpponent}
+                        onEdit={onEditDamage}
+                        onReset={onResetDamage}
+                        compact
+                    />
+                </div>
+            )}
+
             {/* Instruction when nothing selected yet */}
             {selectedCount === 0n && (
                 <p className="text-gray-500 text-xs leading-snug">
-                    {isCombatMode
-                        ? 'Tap creatures on the battlefield to select them.'
-                        : 'Tap a highlighted card on the battlefield to choose it.'}
+                    {isBlockers
+                        ? 'Tap a total to subtract what got blocked, or tap attackers to mark them blocked.'
+                        : isAttackers
+                            ? 'Pick an opponent, then tap the creatures attacking them.'
+                            : 'Tap a highlighted card on the battlefield to choose it.'}
                 </p>
             )}
 

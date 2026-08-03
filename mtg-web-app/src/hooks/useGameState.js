@@ -262,6 +262,7 @@ const useGameState = () => {
                 return {
                     ...rest,
                     attacking: false,
+                    attackingTarget: null,
                     isBlocked: false,
                     tempPowerBonus: 0,
                     tempToughnessBonus: 0,

@@ -22,7 +22,7 @@ import {
     calculateEffectiveTotal
 } from '../utils/cardUtils';
 
-import { calculateUnblockedDamage } from '../utils/combatUtils';
+import { buildOpponentDamage, resolveAttackTarget, summarizeAttackers } from '../utils/combatUtils';
 import { searchScryfall, getScryfallCard, formatScryfallCard, fetchRelatedTokens } from '../utils/scryfallService';
 import { SIGNATURE_DATA } from '../data/signatureCards';
 import LIFOStack from '../components/LIFOStack';
@@ -38,6 +38,8 @@ import BottomControlPanel from '../components/BottomControlPanel';
 import MoreOptionsPanel from '../components/MoreOptionsPanel';
 import CombatSummaryPanel from '../components/CombatSummaryPanel';
 import DamageKeypad from '../components/DamageKeypad';
+import OpponentDamageStrip from '../components/OpponentDamageStrip';
+import AttackTargetPicker from '../components/AttackTargetPicker';
 import RightDock from '../components/RightDock';
 import DockCardDetail from '../components/DockCardDetail';
 import DockTargetingPanel from '../components/DockTargetingPanel';
@@ -52,6 +54,7 @@ const ScannerModal = lazy(() => import('../components/Scanner/ScannerModal'));
 import XCostModal from '../components/XCostModal';
 
 import useGameState from '../hooks/useGameState';
+import useOpponents from '../hooks/useOpponents';
 import useTargetingMode from '../hooks/useTargetingMode';
 import usePhaseHandlers from '../hooks/usePhaseHandlers';
 import useCardActions from '../hooks/useCardActions';
@@ -92,8 +95,19 @@ const Game = () => {
         PHASE_ORDER, COMBAT_STEPS
     } = gameState;
 
+    // --- Opponents (from hook) ---
+    // Created before targeting: declaring attackers assigns each creature to an
+    // opponent, so the targeting hook needs to know which one is selected.
+    const opponentsState = useOpponents({ turnNumber });
+    const {
+        opponents,
+        activeOpponentId, setActiveOpponentId,
+        addOpponent, removeOpponent, canAddOpponent, canRemoveOpponent,
+        damageOverrides, setDamageOverride, clearDamageOverride
+    } = opponentsState;
+
     // --- Targeting Mode (from hook) ---
-    const targeting = useTargetingMode(gameState);
+    const targeting = useTargetingMode(gameState, opponentsState);
     const {
         targetingMode, setTargetingMode,
         startTargetingMode, cancelTargeting,
@@ -128,28 +142,44 @@ const Game = () => {
     const [autoMode, setAutoMode] = useState(true); // Auto Calculation Mode State (Default: True)
     const [hasEndStepActions, setHasEndStepActions] = useState(false); // Track if cleanup is needed
 
-    // Hand-corrected combat damage total (BigInt | null). Lives here rather than
-    // in useGameState because it is a display correction, not game state the
-    // engine or undo history acts on. `damageKeypadSeed` doubles as the pad's
-    // open flag and the value it opens on (null = closed).
-    const [damageOverride, setDamageOverride] = useState(null);
-    const [damageKeypadSeed, setDamageKeypadSeed] = useState(null);
+    // Which opponent's damage the keypad is editing, and the value it opens on
+    // (null = closed). The corrected totals themselves live in useOpponents —
+    // they are display corrections, not game state the engine or undo acts on.
+    const [damageEditor, setDamageEditor] = useState(null);
 
-    // A correction is scoped to the turn, not to the Combat Damage step: the
-    // keypad is reachable from the More menu at any point, so a value set during
-    // Main 1 has to survive into combat. The Edited chip reverts it sooner.
     useEffect(() => {
-        setDamageOverride(null);
-        setDamageKeypadSeed(null);
+        setDamageEditor(null);
     }, [turnNumber]);
 
-    // Seed from the standing correction if there is one, else from what combat
-    // currently calculates. calculateUnblockedDamage returns a plain 0 for an
-    // empty battlefield, so coerce.
+    // Per-opponent damage: what each opponent is taking, which totals have been
+    // corrected by hand, and the pod total. One derivation shared by the blockers
+    // strip, the combat summary and the More menu, so they can never disagree.
+    const opponentDamage = useMemo(
+        () => buildOpponentDamage(cards, opponents, damageOverrides),
+        [cards, opponents, damageOverrides]
+    );
+
+    const damageForOpponent = (opponentId) => (
+        opponentDamage.rows.find(r => r.id === opponentId)?.value ?? 0n
+    );
+
+    // `operator` opens the pad mid-expression: '−' during Declare Blockers, where
+    // the correction is always "this total, less whatever got blocked".
+    const openDamageEditor = (opponentId, operator = null) => {
+        const id = opponentId ?? activeOpponentId;
+        if (!id) return;
+        setActiveOpponentId(id);
+        setDamageEditor({ opponentId: id, seed: damageForOpponent(id), operator });
+    };
+
     const openDamageKeypad = () => {
-        setDamageKeypadSeed(damageOverride ?? BigInt(calculateUnblockedDamage(cards) || 0));
+        openDamageEditor(activeOpponentId);
         setActivePanel(null);
     };
+
+    const editorOpponent = damageEditor
+        ? opponents.find(o => o.id === damageEditor.opponentId) || null
+        : null;
 
     const battlefieldRef = useRef(null);
     const dragRef = useRef({ startX: 0, startY: 0, initialScrollX: 0, initialOffsetY: 0, axis: null, rowType: null });
@@ -391,7 +421,11 @@ const Game = () => {
         startTargetingMode,
         cancelTargeting,
         handleConfirmAttackers,
-        advanceCombatStep // Pass advance handler
+        advanceCombatStep, // Pass advance handler
+
+        // Opponents — scopes blocker declaration to the selected opponent
+        activeOpponentId,
+        opponents
     });
 
     // --- Scanner Logic ---
@@ -440,6 +474,40 @@ const Game = () => {
     });
 
     const battlefieldCards = sortBattlefieldCards(unfilteredBattlefieldCards, cards);
+
+    const isDeclaringAttackers = targetingMode.active && targetingMode.action === 'declare-attackers';
+    const isDeclaringBlockers = targetingMode.active && targetingMode.action === 'declare-blockers';
+
+    // Declare Attackers: how much is aimed at each opponent right now, so the
+    // picker shows the split before it is committed.
+    const attackRows = useMemo(() => {
+        if (!isDeclaringAttackers) return opponents.map(o => ({ ...o, count: 0n, power: 0n }));
+
+        const selected = cards.filter(c => targetingMode.selectedIds.includes(c.id));
+        const aimed = targetingMode.attackTargets || {};
+
+        return opponents.map(o => ({
+            ...o,
+            ...summarizeAttackers(
+                selected.filter(c => (aimed[c.id] ?? activeOpponentId) === o.id),
+                cards
+            )
+        }));
+    }, [isDeclaringAttackers, opponents, cards, targetingMode.selectedIds, targetingMode.attackTargets, activeOpponentId]);
+
+    // The opponent a creature is attacking — pending while attacks are being
+    // declared, committed on the card afterwards. Suppressed in a one-opponent
+    // game, where badging every attacker says nothing.
+    const attackTargetLabel = (card) => {
+        if (opponents.length < 2) return null;
+
+        const aimed = targetingMode.attackTargets || {};
+        const id = isDeclaringAttackers
+            ? (targetingMode.selectedIds.includes(card.id) ? (aimed[card.id] ?? activeOpponentId) : null)
+            : (card.attacking ? resolveAttackTarget(card, opponents) : null);
+
+        return id ? (opponents.find(o => o.id === id)?.name ?? null) : null;
+    };
 
     // Shared between SelectionMenu (portrait) and DockCardDetail (landscape)
     const selectedStackCards = selectedCard
@@ -705,6 +773,7 @@ const Game = () => {
                                 isDeclaredAttacker: targetingMode.active && targetingMode.selectedIds?.includes(card.id),
                                 isValidTarget: targetingMode.active && targetingMode.action !== 'declare-attackers' && isStackEligible,
                                 isSource: targetingMode.active && targetingMode.sourceId === card.id,
+                                targetLabel: attackTargetLabel(card),
 
                                 selectedCount: targetSelectedCount,
 
@@ -713,9 +782,8 @@ const Game = () => {
                                     if (targetingMode.sliderStackKey === group?.key) {
                                         setSliderStackKey(null);
                                     } else {
-                                        if (targetSelectedCount === 0) {
-                                            updateStackSelection(stackCards, stackCards.length);
-                                        }
+                                        // Same re-aim as the card tap below.
+                                        updateStackSelection(stackCards, targetSelectedCount || stackCards.length);
                                         setSliderStackKey(group?.key ?? null);
                                     }
                                 },
@@ -730,9 +798,10 @@ const Game = () => {
                                             // discoverable entry point for partial attacker selection on touch.
                                             if (targetingMode.action === 'declare-attackers' && stackCards.length > 1) {
                                                 if (targetingMode.sliderStackKey !== group?.key) {
-                                                    if (targetSelectedCount === 0) {
-                                                        updateStackSelection(stackCards, stackCards.length);
-                                                    }
+                                                    // Re-aim at the selected opponent as well as opening the
+                                                    // slider, so tapping a stack moves it the same way tapping a
+                                                    // single creature does. Already-aimed there = no-op.
+                                                    updateStackSelection(stackCards, targetSelectedCount || stackCards.length);
                                                     setSliderStackKey(group?.key ?? null);
                                                 }
                                                 return;
@@ -775,6 +844,16 @@ const Game = () => {
                             onCancel={cancelTargeting}
                             onSelectAll={handleToggleSelectAll}
                             isConfirmDisabled={targetingMode.selectedIds.length === 0 && !['declare-attackers', 'declare-blockers'].includes(targetingMode.action)}
+                            attackRows={attackRows}
+                            damageRows={opponentDamage.rows}
+                            activeOpponentId={activeOpponentId}
+                            onSelectOpponent={setActiveOpponentId}
+                            onAddOpponent={addOpponent}
+                            onRemoveOpponent={removeOpponent}
+                            canAddOpponent={canAddOpponent}
+                            canRemoveOpponent={canRemoveOpponent}
+                            onEditDamage={(id) => openDamageEditor(id, '−')}
+                            onResetDamage={clearDamageOverride}
                         />
                     </div>
                 )}
@@ -802,13 +881,14 @@ const Game = () => {
                             />
                         ) : currentCombatStep === 'Combat Damage' ? (
                             <CombatSummaryPanel
-                                cards={cards}
+                                opponentDamage={opponentDamage}
                                 isVisible={true}
                                 variant="dock"
                                 onClose={() => advanceCombatStep()}
-                                overrideTotal={damageOverride}
-                                onEditTotal={setDamageKeypadSeed}
-                                onResetTotal={() => setDamageOverride(null)}
+                                activeOpponentId={activeOpponentId}
+                                onSelectOpponent={setActiveOpponentId}
+                                onEditTotal={(id) => openDamageEditor(id)}
+                                onResetTotal={clearDamageOverride}
                             />
                         ) : null}
                     </RightDock>
@@ -863,62 +943,86 @@ const Game = () => {
                 onConfirmAttackers={handleConfirmAttackers}
             />
 
-            {/* Declare Attackers Title - Floating above Control Panel (portrait only; dock handles landscape) */}
-            {!isLandscape && targetingMode.active && targetingMode.action === 'declare-attackers' && (
-                <div className="fixed left-1/2 -translate-x-1/2 z-[60] animate-in slide-in-from-bottom duration-200" style={{ bottom: 'calc(7rem + env(safe-area-inset-bottom))' }}>
-                    <div className="flex items-center gap-2 bg-slate-900/95 backdrop-blur-md px-6 py-3 rounded-lg border border-red-500/50 shadow-2xl">
-                        <Sword className="w-7 h-7 text-red-500" />
-                        <h2 className="text-white font-bold text-2xl">Declare Attackers</h2>
-                        {targetingMode.selectedIds && targetingMode.selectedIds.length > 0 && (
-                            <span className="bg-red-900/40 text-red-400 text-sm px-3 py-1 rounded-full font-bold">
-                                {formatBigNumber(calculateEffectiveTotal(cards.filter(c => targetingMode.selectedIds.includes(c.id))))} Selected
-                            </span>
-                        )}
+            {/* Declare Attackers - Floating above Control Panel (portrait only; dock handles landscape).
+                Carries the opponent picker: attacks are declared per opponent. */}
+            {!isLandscape && isDeclaringAttackers && (
+                <div className="fixed left-1/2 -translate-x-1/2 z-[60] w-[min(22rem,calc(100vw-1.5rem))] animate-in slide-in-from-bottom duration-200" style={{ bottom: 'calc(7rem + env(safe-area-inset-bottom))' }}>
+                    <div className="flex flex-col gap-2.5 bg-slate-900/95 backdrop-blur-md px-4 py-3 rounded-lg border border-red-500/50 shadow-2xl">
+                        <div className="flex items-center gap-2">
+                            <Sword className="w-6 h-6 text-red-500 shrink-0" />
+                            <h2 className="text-white font-bold text-xl">Declare Attackers</h2>
+                            {targetingMode.selectedIds && targetingMode.selectedIds.length > 0 && (
+                                <span className="ml-auto bg-red-900/40 text-red-400 text-xs px-2.5 py-1 rounded-full font-bold">
+                                    {formatBigNumber(calculateEffectiveTotal(cards.filter(c => targetingMode.selectedIds.includes(c.id))))} Selected
+                                </span>
+                            )}
+                        </div>
+                        <AttackTargetPicker
+                            rows={attackRows}
+                            activeId={activeOpponentId}
+                            onSelect={setActiveOpponentId}
+                            onAddOpponent={addOpponent}
+                            onRemoveOpponent={removeOpponent}
+                            canAddOpponent={canAddOpponent}
+                            canRemoveOpponent={canRemoveOpponent}
+                        />
                     </div>
                 </div>
             )}
 
-            {/* Declare Blockers Title - Floating above Control Panel (portrait only; dock handles landscape) */}
-            {!isLandscape && targetingMode.active && targetingMode.action === 'declare-blockers' && (
-                <div className="fixed left-1/2 -translate-x-1/2 z-[60] animate-in slide-in-from-bottom duration-200" style={{ bottom: 'calc(7rem + env(safe-area-inset-bottom))' }}>
-                    <div className="flex items-center gap-2 bg-slate-900/95 backdrop-blur-md px-6 py-3 rounded-lg border border-blue-500/50 shadow-2xl">
-                        <ShieldOff className="w-7 h-7 text-blue-500" />
-                        <h2 className="text-white font-bold text-2xl">Declare Blockers</h2>
-                        {targetingMode.selectedIds && targetingMode.selectedIds.length > 0 ? (
-                            <span className="bg-blue-900/40 text-blue-300 text-sm px-3 py-1 rounded-full font-bold">
-                                {formatBigNumber(calculateEffectiveTotal(cards.filter(c => targetingMode.selectedIds.includes(c.id))))} Blocked
-                            </span>
-                        ) : (
-                            <span className="text-gray-400 text-sm italic">
-                                Select blocked attackers
-                            </span>
-                        )}
+            {/* Declare Blockers - Floating above Control Panel (portrait only; dock handles landscape).
+                Tapping a total opens the keypad pre-loaded to subtract what got blocked. */}
+            {!isLandscape && isDeclaringBlockers && (
+                <div className="fixed left-1/2 -translate-x-1/2 z-[60] w-[min(22rem,calc(100vw-1.5rem))] animate-in slide-in-from-bottom duration-200" style={{ bottom: 'calc(7rem + env(safe-area-inset-bottom))' }}>
+                    <div className="flex flex-col gap-2.5 bg-slate-900/95 backdrop-blur-md px-4 py-3 rounded-lg border border-blue-500/50 shadow-2xl">
+                        <div className="flex items-center gap-2">
+                            <ShieldOff className="w-6 h-6 text-blue-500 shrink-0" />
+                            <h2 className="text-white font-bold text-xl">Declare Blockers</h2>
+                            {targetingMode.selectedIds && targetingMode.selectedIds.length > 0 && (
+                                <span className="ml-auto bg-blue-900/40 text-blue-300 text-xs px-2.5 py-1 rounded-full font-bold">
+                                    {formatBigNumber(calculateEffectiveTotal(cards.filter(c => targetingMode.selectedIds.includes(c.id))))} Blocked
+                                </span>
+                            )}
+                        </div>
+                        <OpponentDamageStrip
+                            rows={opponentDamage.rows}
+                            activeId={activeOpponentId}
+                            onSelect={setActiveOpponentId}
+                            onEdit={(id) => openDamageEditor(id, '−')}
+                            onReset={clearDamageOverride}
+                        />
+                        <p className="text-gray-500 text-[11px] leading-snug">
+                            Tap a total to subtract what got blocked, or tap attackers to mark them blocked.
+                        </p>
                     </div>
                 </div>
             )}
 
             {/* Combat Summary Panel - floating in portrait; the dock hosts it in landscape */}
             <CombatSummaryPanel
-                cards={cards}
+                opponentDamage={opponentDamage}
                 isVisible={currentCombatStep === 'Combat Damage' && !isLandscape}
                 onClose={() => advanceCombatStep()}
-                overrideTotal={damageOverride}
-                onEditTotal={setDamageKeypadSeed}
-                onResetTotal={() => setDamageOverride(null)}
+                activeOpponentId={activeOpponentId}
+                onSelectOpponent={setActiveOpponentId}
+                onEditTotal={(id) => openDamageEditor(id)}
+                onResetTotal={clearDamageOverride}
             />
 
-            {/* Keypad for correcting the combat damage total by hand. Opens over the
-                battlefield with the summary still legible behind it. */}
+            {/* Keypad for correcting one opponent's damage by hand. Opens over the
+                battlefield with the strip still legible behind it. */}
             <DamageKeypad
-                isOpen={damageKeypadSeed !== null}
-                label="Total damage"
-                initialValue={damageKeypadSeed ?? 0n}
-                previousValue={damageKeypadSeed}
+                isOpen={damageEditor !== null}
+                label={editorOpponent ? `Damage · ${editorOpponent.name}` : 'Total damage'}
+                initialValue={damageEditor?.seed ?? 0n}
+                previousValue={damageEditor?.seed ?? null}
+                initialOperator={damageEditor?.operator ?? null}
+                commitLabel={damageEditor?.operator === '−' ? 'Apply block' : 'Set damage'}
                 isLandscape={isLandscape}
-                onCancel={() => setDamageKeypadSeed(null)}
+                onCancel={() => setDamageEditor(null)}
                 onCommit={(value) => {
-                    setDamageOverride(value);
-                    setDamageKeypadSeed(null);
+                    setDamageOverride(damageEditor.opponentId, value);
+                    setDamageEditor(null);
                 }}
             />
 
@@ -983,9 +1087,10 @@ const Game = () => {
                             mode: 'multiple',
                             action: 'declare-attackers',
                             sourceId: null,
-                            selectedIds: []
+                            selectedIds: [],
+                            attackTargets: {}
                         });
-                        logAction("Select creatures to attack, then Confirm.");
+                        logAction("Pick an opponent, then select creatures to attack them.");
                     }}
                 />
             )}
@@ -995,8 +1100,9 @@ const Game = () => {
                 <MoreOptionsPanel
                     cards={cards}
                     onEditDamage={openDamageKeypad}
-                    damageTotal={damageOverride ?? BigInt(calculateUnblockedDamage(cards) || 0)}
-                    isDamageEdited={damageOverride !== null}
+                    damageTotal={damageForOpponent(activeOpponentId)}
+                    damageTarget={opponents.length > 1 ? (opponents.find(o => o.id === activeOpponentId)?.name ?? null) : null}
+                    isDamageEdited={opponentDamage.rows.find(r => r.id === activeOpponentId)?.isEdited ?? false}
                     onClose={() => setActivePanel(null)}
                     onAddLand={(landName) => {
                         getScryfallCard(landName).then(def => {
