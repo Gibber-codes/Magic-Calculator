@@ -42,7 +42,8 @@ The app is a single-page React app with routing between the main game view and l
 - **`hooks/useGameState.js`** owns the core state: `cards`, `history`, `future`, `actionLog`, `currentPhase`, `currentCombatStep`, `turnNumber`, `abilityStack`, a `gameEngineRef`, plus the battlefield view state: `activeZone` (`'creatures' | 'others'`) and derived `zoneCounts` (**BigInt** — virtual token stacks count as N; display only via `formatBigNumber`). It also owns the phase sequence (`FULL_TURN_SEQUENCE`, `PHASE_ORDER`, `COMBAT_STEPS`). Treat these constants as canonical.
 - **`hooks/useZoneView.js`** owns the stack → zone auto-force rule: while triggers are on the stack, the view is forced to the top item's source-card zone and the tabs are pinned (blocked switches shake + toast); the rule suspends during targeting mode so targets stay reachable; when the stack clears it unpins **without** snapping back. `getCardZone(card)` in `cardUtils.js` is the shared zone predicate.
 - **`hooks/usePhaseHandlers.js`** wraps phase advancement, combat step progression, and the "auto-calculate full turn" logic. This file has a known simplified path in `handleAutoCalculate` — see "Known tech debt" below.
-- **`hooks/useTargetingMode.js`**, **`useTargetingConfirm.js`** — targeting UI state (single, multiple, declare-blockers modes).
+- **`hooks/useOpponents.js`** owns the opponent pod (default 3 opponents = a 4-player Commander game, adjustable 1–5), which opponent is currently selected, and the per-opponent hand-set damage totals. Deliberately outside `useGameState`: the corrections are display corrections the engine and undo history never act on. Attack assignments themselves live on the cards (`card.attackingTarget`), so undo/redo carries them for free.
+- **`hooks/useTargetingMode.js`**, **`useTargetingConfirm.js`** — targeting UI state (single, multiple, declare-blockers modes). Declare Attackers is opponent-aware: `targetingMode.attackTargets` maps a card id to the opponent it is aimed at, while `selectedIds` stays the flat union so every existing consumer of it (card glow, count slider, Select All, effective-total readouts) is unaffected.
 - **`hooks/useCardActions.js`**, **`useBattlefieldCardInteractions.js`**, **`useTouchInteractions.js`** — user input on cards.
 - **`hooks/useScanner.js`** — OCR scanner state (in progress).
 - **`hooks/useSearch.js`** — Scryfall search UX.
@@ -77,6 +78,7 @@ When adding a new problematic card, prefer adding it to `signatureCards.js` over
 - **`components/PhaseTracker.jsx`** — the phase/combat-step progress display.
 - **`components/AddCardPanel.jsx`** — search + favorites + recents tabs for adding cards.
 - **`components/CalculationMenu.jsx`, `CombatSummaryPanel.jsx`, `BottomControlPanel.jsx`, `MoreOptionsPanel.jsx`** — action panels.
+- **Multi-opponent combat:** `AttackTargetPicker.jsx` (Declare Attackers — pick the opponent, then tap the creatures aimed at them; also hosts the pod-size stepper) and `OpponentDamageStrip.jsx` (per-opponent damage rows; tapping a total opens `DamageKeypad`). Both appear in `DockTargetingPanel` in landscape and in the floating step banners in portrait. `OpponentDamageStrip` is also the top half of `CombatSummaryPanel`, whose attacker breakdown belongs to the *selected* opponent only — the dock is ~300px wide, so listing every opponent's attackers at once would push the totals off screen.
 - **`components/Scanner/`** — `ScannerModal`, `ScannerButton`, `CameraCapture`, `ConfirmationPanel`, `ScannedHistoryBar`, `DebugConsole` (OCR feature, in progress). `ScannerModal` is lazy-loaded via `React.lazy` in `Game.jsx` and only mounted while open — keep scanner-only dependencies out of static imports reachable from `Game.jsx`, or they'll re-enter the main bundle. Closing the modal unmounts it, which terminates the OCR worker; it re-initializes on reopen.
 - **Other components:** `WelcomeScreen.jsx` (first-run screen), `PWAInstallPrompt.jsx` (install prompt), `XCostModal.jsx` (X spell cost entry), `HistoryPanel.jsx` + `UndoRedoButtons.jsx` (action log / undo-redo UI), `SelectedCardControls.jsx`, `ZoneIndicators.jsx`, `FavoritesTab.jsx`, `HeartIcon.jsx`, `AdBanner.jsx` (see AdSense gotcha below).
 - **`pages/TermsOfService.jsx`, `pages/LegalNotices.jsx`, `components/Footer.jsx`** — legal pages (the two full pages live in `pages/`, the footer in `components/`). Their text is **not decorative** — see legal section below.
@@ -97,6 +99,10 @@ MTG combos routinely produce numbers that overflow `Number.MAX_SAFE_INTEGER`. Th
 - Use `formatBigNumber()` from `utils/formatters.js` for display.
 - Threshold: `BIGINT_DOUBLER_THRESHOLD = 10` in `gameEngine.js` decides when to switch to exponential BigInt math.
 - Threshold: `MAX_PHYSICAL_TOKENS = 20` — beyond this, tokens are represented as a "virtual stack" with a count, not individual card objects.
+
+### 1b. Per-opponent damage must never lose damage
+
+`combatUtils.buildOpponentDamage(cards, opponents, overrides)` is the single derivation behind the blockers strip, the combat summary and the More menu — don't recompute per-opponent damage anywhere else or they will drift apart. An attacker with no `attackingTarget`, or one aimed at an opponent since removed from the pod, folds onto the **first** opponent via `resolveAttackTarget` so the per-opponent totals always sum to `calculateUnblockedDamage`. That invariant is pinned by a test; keep it if you touch either function. Note `calculateUnblockedDamage` returns `0n` (not `0`) for an empty battlefield.
 
 ### 2. Scryfall API constraints (LEGAL)
 

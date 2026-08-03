@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 import { isCreature, isLand } from '../utils/cardUtils';
+import { resolveAttackTarget } from '../utils/combatUtils';
 
 /**
  * Hook for targeting confirmation and eligibility logic
@@ -22,7 +23,11 @@ const useTargetingConfirm = ({
     startTargetingMode,
     cancelTargeting,
     handleConfirmAttackers,
-    advanceCombatStep // New dependency
+    advanceCombatStep, // New dependency
+
+    // Opponents (from useOpponents) — scopes blocker declaration to one opponent
+    activeOpponentId = null,
+    opponents = []
 }) => {
 
     // Resolve ability that requires targeting
@@ -74,8 +79,13 @@ const useTargetingConfirm = ({
 
         if (targetingMode.action === 'declare-blockers') {
             const isCreatureCard = c.type === 'Creature' || (c.type_line && c.type_line.includes('Creature'));
-            // Simply select any attacking creature
-            return isCreatureCard && c.attacking;
+            if (!isCreatureCard || !c.attacking) return false;
+            // Blocks are resolved one opponent at a time: only the creatures
+            // attacking the selected opponent are in play. Switching the selected
+            // opponent swaps the battlefield to that combat; ids already picked
+            // stay selected, so one Confirm covers the whole pod.
+            if (!activeOpponentId) return true;
+            return resolveAttackTarget(c, opponents) === activeOpponentId;
         }
 
         if (targetingMode.action === 'equip') return c.type === 'Creature';
@@ -128,7 +138,7 @@ const useTargetingConfirm = ({
 
         if (targetingMode.action === 'remove-to-zone') return true;
         return false;
-    }, [targetingMode]);
+    }, [targetingMode, activeOpponentId, opponents]);
 
     // Handle targeting confirmation
     const handleConfirmTargetingAction = useCallback(() => {

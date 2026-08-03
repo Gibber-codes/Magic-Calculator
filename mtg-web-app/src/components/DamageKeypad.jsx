@@ -67,18 +67,28 @@ const OperatorKey = ({ label, active, onPress, compact }) => (
  * right in landscape, centred in portrait. Landscape phones are only ~390px
  * tall, so the landscape variant is deliberately compact: every key and both
  * footer buttons must be reachable without scrolling.
+ *
+ * `initialOperator` opens the pad mid-expression — '−' for "subtract what got
+ * blocked", so the player types only the amount and the running expression reads
+ * 62 − 14. It is the same key press the pad would make, so nothing about the
+ * entry model is special-cased.
  */
 const DamageKeypad = ({
     label = 'Damage',
     initialValue = 0n,
     previousValue = null,
+    initialOperator = null,
+    commitLabel = 'Set damage',
     onCommit,
     onCancel,
     isLandscape = false,
 }) => {
     // Seeded once per mount. The gate at the bottom of this file keeps the pad
     // unmounted while closed, so each open re-seeds from the current damage value.
-    const [state, setState] = useState(() => createEntryState(initialValue));
+    const [state, setState] = useState(() => {
+        const seeded = createEntryState(initialValue);
+        return initialOperator ? pressKey(seeded, initialOperator) : seeded;
+    });
 
     const readout = useMemo(() => describeEntry(state), [state]);
     // '' until an operator opens an expression, and always '' in exponent mode.
@@ -263,7 +273,7 @@ const DamageKeypad = ({
                         className={`flex items-center justify-center gap-1.5 rounded-lg border border-emerald-500/60 bg-emerald-950/50 text-[13px] font-bold text-emerald-300 transition-all active:scale-95 hover:border-emerald-400 ${isLandscape ? 'h-[36px]' : 'h-[42px]'}`}
                     >
                         <Check className="h-4 w-4" />
-                        Set damage
+                        {commitLabel}
                     </button>
                 </div>
             </div>

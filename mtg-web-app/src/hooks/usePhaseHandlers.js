@@ -100,7 +100,8 @@ const usePhaseHandlers = ({
     const handleStartTurn = useCallback(() => {
         setCards(prev => prev.map(c => ({
             ...c,
-            attacking: false
+            attacking: false,
+            attackingTarget: null
         })));
 
         const hadTriggers = handlePhaseChange('Beginning');
@@ -139,9 +140,10 @@ const usePhaseHandlers = ({
                 mode: 'multiple',
                 action: 'declare-attackers',
                 sourceId: null,
-                selectedIds: []
+                selectedIds: [],
+                attackTargets: {}
             });
-            logAction("Select creatures to attack, then Confirm.");
+            logAction("Pick an opponent, then select creatures to attack them.");
         } else if (result.nextStep === 'Declare Blockers') {
             console.log(`[DEBUG] entering Declare Blockers`);
             setCurrentCombatStep('Declare Blockers'); // Validate this update
@@ -150,14 +152,15 @@ const usePhaseHandlers = ({
                 mode: 'multiple',
                 action: 'declare-blockers',
                 sourceId: null,
-                selectedIds: []
+                selectedIds: [],
+                attackTargets: {}
             });
-            logAction("Select attacking creatures to mark as blocked.");
+            logAction("Pick an opponent, then subtract the damage they blocked.");
         } else if (result.nextStep === 'Combat Damage') {
             // New logic: Calculate and log unblocked damage
             const damage = calculateUnblockedDamage(currentCards);
 
-            logAction(`Combat Damage: Dealing ${formatBigNumber(damage)} damage to opponent.`);
+            logAction(`Combat Damage: Dealing ${formatBigNumber(damage)} damage.`);
             setCurrentCombatStep('Combat Damage');
         } else if (result.shouldAdvancePhase) {
             const nextPhase = baseAdvancePhase();
@@ -210,9 +213,10 @@ const usePhaseHandlers = ({
                     mode: 'multiple',
                     action: 'declare-attackers',
                     sourceId: null,
-                    selectedIds: []
+                    selectedIds: [],
+                    attackTargets: {}
                 });
-                logAction("Select creatures to attack, then Confirm.");
+                logAction("Pick an opponent, then select creatures to attack them.");
             }
         } else if (currentPhase === 'Main 2') {
             endTurn();
@@ -261,6 +265,7 @@ const usePhaseHandlers = ({
         currentSimulatedCards = currentSimulatedCards.map(c => ({
             ...c,
             attacking: false,
+            attackingTarget: null,
             tapped: false // Untap all (part of Beginning usually, but we do it explicitly here for safety)
         }));
 

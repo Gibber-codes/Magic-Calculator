@@ -45,7 +45,10 @@ const BattlefieldCard = ({
     isPendingOnStack = false,
     hideBanners = false,
     isStackSliderOpen = false,
-    onToggleStackSlider
+    onToggleStackSlider,
+    // Which opponent this creature is attacking ('Opp 2'), while it is being
+    // declared and after. Null in a one-opponent game, where it says nothing.
+    targetLabel = null
 }) => {
     const stats = calculateCardStats(card, allCards, attachments);
     const colors = getCardHexColors(card.colors);
@@ -299,6 +302,14 @@ const BattlefieldCard = ({
                 {card.tapped && !isSelected && (
                     <div className="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 pointer-events-none z-50">
                         <RotateCcw size={32} className="text-white drop-shadow-md opacity-80" />
+                    </div>
+                )}
+
+                {/* Who this creature is attacking. Opposite corner from the
+                    blocked shield so a blocked attacker shows both. */}
+                {targetLabel && (
+                    <div className="absolute -top-2 -left-2 z-50 px-1.5 py-0.5 rounded-md bg-red-950/90 border border-red-400/70 shadow-lg animate-in zoom-in duration-200 pointer-events-none" title={`Attacking ${targetLabel}`}>
+                        <span className="text-[9px] font-bold uppercase tracking-wide text-red-200 whitespace-nowrap">{targetLabel}</span>
                     </div>
                 )}
 

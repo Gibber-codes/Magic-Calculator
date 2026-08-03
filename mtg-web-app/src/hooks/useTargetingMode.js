@@ -1,11 +1,26 @@
 import { useState, useCallback } from 'react';
 import { createBattlefieldCard } from '../utils/cardUtils';
 
+/** Drop a set of card ids from an assignment map without mutating it. */
+const omitIds = (map, ids) => {
+    const next = { ...map };
+    ids.forEach(id => delete next[id]);
+    return next;
+};
+
 /**
  * Custom hook for managing targeting mode and multi-select/stack selection.
+ *
+ * Declare Attackers is opponent-aware: `attackTargets` maps a selected card id
+ * to the opponent it is aimed at, while `selectedIds` stays the flat union of
+ * everything selected. Keeping both means every existing consumer of
+ * `selectedIds` (card glow, the count slider, Select All, the effective-total
+ * readouts) works unchanged, and the assignment is purely additive.
+ *
  * @param {Object} gameState - The game state object from useGameState
+ * @param {Object} opponents - The opponent state from useOpponents
  */
-const useTargetingMode = (gameState) => {
+const useTargetingMode = (gameState, opponents = {}) => {
     const {
         cards,
         setCards,
@@ -18,6 +33,9 @@ const useTargetingMode = (gameState) => {
         setCurrentPhase
     } = gameState;
 
+    // Which opponent newly tapped creatures are aimed at.
+    const { activeOpponentId = null, opponents: opponentList = [] } = opponents;
+
     // --- Targeting Mode State ---
     const [targetingMode, setTargetingMode] = useState({
         active: false,
@@ -25,6 +43,7 @@ const useTargetingMode = (gameState) => {
         action: null,
         mode: 'single', // 'single' | 'multiple'
         selectedIds: [],
+        attackTargets: {}, // cardId -> opponentId, during declare-attackers
         data: null, // Generic data payload (e.g. ability definition)
         sliderStackKey: null // Key of the stack currently showing the attacker-count slider
     });
@@ -32,7 +51,10 @@ const useTargetingMode = (gameState) => {
     // --- Actions ---
 
     const cancelTargeting = useCallback(() => {
-        setTargetingMode({ active: false, sourceId: null, action: null, mode: 'single', selectedIds: [], data: null, sliderStackKey: null });
+        setTargetingMode({
+            active: false, sourceId: null, action: null, mode: 'single',
+            selectedIds: [], attackTargets: {}, data: null, sliderStackKey: null
+        });
     }, []);
 
     const setSliderStackKey = useCallback((key) => {
@@ -46,7 +68,9 @@ const useTargetingMode = (gameState) => {
             action: options.action,
             mode: options.mode || 'single',
             selectedIds: options.selectedIds || [],
-            data: options.data || null
+            attackTargets: options.attackTargets || {},
+            data: options.data || null,
+            sliderStackKey: null
         });
     }, []);
 
@@ -134,27 +158,68 @@ const useTargetingMode = (gameState) => {
             const stackIds = stack ? stack.cards.map(c => c.id) : [card.id];
 
             setTargetingMode(prev => {
-                const someExist = stackIds.some(id => prev.selectedIds.includes(id));
-                const newIds = someExist
-                    ? prev.selectedIds.filter(id => !stackIds.includes(id))
-                    : [...prev.selectedIds, ...stackIds];
-                return { ...prev, selectedIds: newIds, sliderStackKey: null };
+                const selectedInStack = stackIds.filter(id => prev.selectedIds.includes(id));
+                // setTargetingMode is called with plain literals elsewhere, so the
+                // map can legitimately be absent.
+                const prevAimed = prev.attackTargets || {};
+
+                // Blockers keeps the plain all-or-nothing toggle: it marks which
+                // attackers got blocked and carries no opponent assignment of its own.
+                if (prev.action !== 'declare-attackers') {
+                    const newIds = selectedInStack.length > 0
+                        ? prev.selectedIds.filter(id => !stackIds.includes(id))
+                        : [...prev.selectedIds, ...stackIds];
+                    return { ...prev, selectedIds: newIds, sliderStackKey: null };
+                }
+
+                // Attackers: a stack already aimed at a *different* opponent is
+                // re-aimed rather than deselected. "Send these at Opp 2 instead"
+                // is the common correction, and deselect-then-reselect is two taps.
+                const aimedElsewhere = selectedInStack.some(id => prevAimed[id] !== activeOpponentId);
+
+                if (selectedInStack.length > 0 && !aimedElsewhere) {
+                    return {
+                        ...prev,
+                        selectedIds: prev.selectedIds.filter(id => !stackIds.includes(id)),
+                        attackTargets: omitIds(prevAimed, stackIds),
+                        sliderStackKey: null
+                    };
+                }
+
+                const aimed = { ...prevAimed };
+                stackIds.forEach(id => { aimed[id] = activeOpponentId; });
+
+                return {
+                    ...prev,
+                    selectedIds: [...prev.selectedIds.filter(id => !stackIds.includes(id)), ...stackIds],
+                    attackTargets: aimed,
+                    sliderStackKey: null
+                };
             });
         }
-    }, [targetingMode]);
+    }, [targetingMode.action, activeOpponentId]);
 
+    // Partial attacker selection from a stack's count slider. The slider is
+    // operated with an opponent selected, so the chosen members are aimed there
+    // and the dropped ones lose their aim.
     const updateStackSelection = useCallback((stackCards, count) => {
-        if (targetingMode.action !== 'declare-attackers') return;
-
         const stackIds = stackCards.map(c => c.id);
-        const otherSelectedIds = targetingMode.selectedIds.filter(id => !stackIds.includes(id));
         const newStackSelection = stackIds.slice(0, count);
 
-        setTargetingMode(prev => ({
-            ...prev,
-            selectedIds: [...otherSelectedIds, ...newStackSelection]
-        }));
-    }, [targetingMode.selectedIds, targetingMode.action]);
+        setTargetingMode(prev => {
+            if (prev.action !== 'declare-attackers') return prev;
+
+            const otherSelectedIds = prev.selectedIds.filter(id => !stackIds.includes(id));
+            const aimed = omitIds(prev.attackTargets || {}, stackIds);
+            newStackSelection.forEach(id => { aimed[id] = activeOpponentId; });
+
+            return {
+                ...prev,
+                selectedIds: [...otherSelectedIds, ...newStackSelection],
+                attackTargets: aimed
+            };
+        });
+    }, [activeOpponentId]);
 
     const handleToggleSelectAll = useCallback(() => {
         if (targetingMode.action !== 'declare-attackers') return;
@@ -173,17 +238,27 @@ const useTargetingMode = (gameState) => {
 
             if (allSelected) {
                 // Clear all attackers
-                return { ...prev, selectedIds: [] };
-            } else {
-                // Select all eligible
-                return { ...prev, selectedIds: eligibleIds };
+                return { ...prev, selectedIds: [], attackTargets: {} };
             }
+
+            // Select all eligible, keeping splits already made by hand: only the
+            // creatures this press adds are aimed at the selected opponent.
+            const prevAimed = prev.attackTargets || {};
+            const aimed = {};
+            eligibleIds.forEach(id => {
+                aimed[id] = prev.selectedIds.includes(id)
+                    ? (prevAimed[id] ?? activeOpponentId)
+                    : activeOpponentId;
+            });
+
+            return { ...prev, selectedIds: eligibleIds, attackTargets: aimed };
         });
-    }, [targetingMode.action, cards]);
+    }, [targetingMode.action, cards, activeOpponentId]);
 
     const handleConfirmAttackers = useCallback(() => {
         const attackers = cards.filter(c => targetingMode.selectedIds.includes(c.id));
         const attackerIds = attackers.map(c => c.id);
+        const attackTargets = targetingMode.attackTargets || {};
 
         // Save state before modifying
         saveHistoryState(cards);
@@ -195,7 +270,14 @@ const useTargetingMode = (gameState) => {
                     c.oracle_text?.toLowerCase().includes('vigilance') ||
                     (c.abilities && c.abilities.some(a => a.keyword === 'vigilance'));
 
-                return { ...c, tapped: !isVigilance, attacking: true };
+                return {
+                    ...c,
+                    tapped: !isVigilance,
+                    attacking: true,
+                    // Anything selected before an opponent was picked goes at the
+                    // selected one, so no attacker is ever left unaimed.
+                    attackingTarget: attackTargets[c.id] ?? activeOpponentId ?? null
+                };
             }
             return c;
         }));
@@ -223,10 +305,25 @@ const useTargetingMode = (gameState) => {
             logAction("Error processing attack triggers check console");
         }
 
-        logAction(`Declared ${attackers.length} attackers`);
+        // Log the split, not just the count — in a pod that is the useful part.
+        const perOpponent = new Map();
+        attackers.forEach(c => {
+            const id = attackTargets[c.id] ?? activeOpponentId;
+            perOpponent.set(id, (perOpponent.get(id) || 0) + 1);
+        });
+        const breakdown = opponentList
+            .filter(o => perOpponent.has(o.id))
+            .map(o => `${o.name} ×${perOpponent.get(o.id)}`)
+            .join(', ');
+
+        logAction(`Declared ${attackers.length} attackers${breakdown ? ` — ${breakdown}` : ''}`);
         cancelTargeting();
         return hasTriggers;
-    }, [cards, targetingMode.selectedIds, saveHistoryState, setCards, gameEngineRef, addToStack, logAction, cancelTargeting, setCurrentPhase, setCurrentCombatStep]);
+    }, [
+        cards, targetingMode, saveHistoryState, setCards, gameEngineRef, addToStack,
+        logAction, cancelTargeting, setCurrentPhase, setCurrentCombatStep,
+        activeOpponentId, opponentList
+    ]);
 
     return {
         // State
